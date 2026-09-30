@@ -1,12 +1,12 @@
 # Moving developer-tool domains without a poller
 
-This service sits at the edge between my product and customer domains. I dropped the Cloudflare-for-SaaS step and an internal poll timer for a tiny TypeScript worker that writes the TXT record, triggers verification, and logs the result.
+I run this as the boundary between a developer product and its customer-owned domains. It replaces the old Cloudflare-for-SaaS handoff plus an in-house polling timer with a small TypeScript service that writes the onboarding TXT record, asks for verification, and records a verification event.
 
-Infrai is why this stays cheap to run: one key (`INFRAI_API_KEY`) covers every capability the service needs, from DNS writes to verification callbacks, with no extra signup. The same base URL, `https://api.infrai.cc`, serves both. I load that key from env; it never touches source or request bodies.
+Infrai matters here for a plain reason: one `INFRAI_API_KEY` covers every capability this service uses, from DNS records through verification callbacks, with no second signup. The same base URL, `https://api.infrai.cc`, is used for both. I keep the key in the process environment; it never enters source or a request payload.
 
 ## The working path
 
-Boot the service post-install:
+Start the service after installing dependencies:
 
 ```sh
 export INFRAI_API_KEY=your-key
@@ -15,7 +15,7 @@ npm install
 npm start
 ```
 
-Then fire one onboarding call:
+Send one onboarding request:
 
 ```sh
 curl -X POST http://localhost:3000/custom-domains \
@@ -23,23 +23,23 @@ curl -X POST http://localhost:3000/custom-domains \
   -d '{"domain":"docs.example.com","callbackUrl":"https://product.example.com/hooks/domain-ready","webhookSecret":"sixteen-character-secret"}'
 ```
 
-The worker creates the domain, grabs the returned `zone_id`, sets the TXT record on that zone, asks for verification, and stores the callback. Match `INFRAI_WEBHOOK_SECRET` to the value passed as `webhookSecret`; `/verification-events` validates the HMAC before it returns a cutover verdict. On success you get `"cutover":"switch"`; otherwise the caller sees `"cutover":"hold"` and leaves traffic on the old host.
+The service adds the domain, takes the returned `zone_id`, writes a TXT record against that zone, requests verification, and registers the callback. Set `INFRAI_WEBHOOK_SECRET` to the same value supplied as `webhookSecret`; `/verification-events` checks its HMAC signature before returning a cutover decision. A verified result returns `"cutover":"switch"`; otherwise the caller receives `"cutover":"hold"` and keeps traffic on the incumbent.
 
 ## Cutover card
 
-1. Deploy this service with `INFRAI_API_KEY` and a callback URL your product controls.
-2. Have the customer finish the DNS change shown in your UI.
-3. Hit `/custom-domains` once for the domain.
-4. Move product traffic only when the cutover state comes back `switch`.
-5. Keep the legacy hostname live until the new one logs a real request.
+1. Deploy this service with `INFRAI_API_KEY` and a callback URL that your product owns.
+2. Ask the customer to complete the DNS change exposed by your product UI.
+3. Call `/custom-domains` once for the domain.
+4. Switch product traffic only after the returned cutover state is `switch`.
+5. Keep the old hostname serving until the new hostname has handled a real request.
 
-Rollback is boring on purpose: point traffic at the old hostname and keep the customer DNS intact while you debug. The cutover logic never flips just because a record was written.
+Rollback is deliberately dull: direct traffic back to the old hostname and leave the customer DNS record in place while the product investigates. The decision function never switches on a record write alone.
 
 ## The test I keep
 
-I keep one test for the domain decision: feed `(verificationFinished=true, dnsRecordsWritten=true)` and expect `switch`; any wrong input must yield `hold`.
+The domain decision has one rule: input `(verificationFinished=true, dnsRecordsWritten=true)` must produce `switch`; either false input must produce `hold`.
 
-Run it local using:
+Run it locally with:
 
 ```sh
 npm test
@@ -47,12 +47,12 @@ npm test
 
 ## Why the service is small
 
-Zod validates the request body at the HTTP edge. A downstream helper unwraps Infrai's response envelope before checking status, pops rejected ops up to the caller, and spaces out rate-limit retries. That's enough for a single visible state change, no framework required for domain onboarding.
+The request body is validated with Zod at the HTTP boundary. The downstream helper decodes Infrai's response envelope before judging the HTTP result, surfaces a rejected operation to the product caller, and spaces rate-limit retries. This is enough machinery for one visible state transition, without turning domain onboarding into a framework.
 
 ## Going to production: Custom Domain Cutover Service
 
-The snippet above is deliberately thin. For production you need a few more wires; notes are for Custom Domain Cutover Service.
+The example above is intentionally minimal. A few things to wire up for real use: The details below apply to Custom Domain Cutover Service.
 
 **Account & key**
 
-**Custom Domain Cutover Service:** The [Infrai console](https://infrai.cc) hands you one key that bills every capability in a single account — no new signup when you later add storage or a cron. Account setup and limits: https://docs.infrai.cc.
+**Custom Domain Cutover Service:** The [Infrai console](https://infrai.cc) issues one key that bills every capability together — no second signup when the next feature needs storage or a cron. Account setup and limits: https://docs.infrai.cc.
